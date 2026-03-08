@@ -4,7 +4,9 @@
 [![Hex.pm](https://img.shields.io/hexpm/v/banzai.svg)](https://hex.pm/packages/banzai)
 [![Docs](https://img.shields.io/badge/hex-docs-blue.svg)](https://hexdocs.pm/banzai)
 
-A token-based pipeline pattern for sequential function execution with automatic error handling.
+A pipeline library for Elixir providing a token-based pattern for sequential function execution with automatic error handling.
+
+> **Why "Banzai"?** The name comes from the [Banzai Pipeline](https://en.wikipedia.org/wiki/Banzai_Pipeline), the legendary surf reef break on the North Shore of Oahu, Hawaii — one of the most famous wave pipelines in the world.
 
 Banzai implements a workflow pattern where a **token** (a map or struct) is passed through a series of **steps** (functions) that transform it. Each step receives the token, performs its operation, and returns an updated token. If any step fails, execution stops immediately and the error is returned.
 
