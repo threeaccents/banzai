@@ -28,9 +28,13 @@ end
 defmodule CalculateTotal do
   use Banzai
 
+  embedded_schema do
+    field :value, :integer
+  end
+
   def perform(params) do
-    %{value: 0}
-    |> new(%{})
+    %__MODULE__{}
+    |> new(params)
     |> step(fn token -> {:ok, Map.put(token, :value, token.value + 10)} end)
     |> step(fn token -> {:ok, Map.put(token, :value, token.value * 2)} end)
     |> step(fn token -> {:ok, Map.put(token, :value, token.value + 5)} end)
@@ -52,29 +56,40 @@ CalculateTotal.perform(%{})
 defmodule ProcessOrder do
   use Banzai
 
+  embedded_schema do
+  field :order_id, :string
+
+  # internal token fields
+  field :total, :integer
+  field :charged, :boolean
+
+  embeds_one :order, Order
+
+  end
+
   def perform(params) do
-    %{order_id: params.order_id}
-    |> new(%{})
-    |> step(&validate_order/1)
+    %__MODULE__{}
+    |> new(params)
+    |> step(&fetch_order/1)
     |> step(&calculate_total/1)
     |> step(&charge_customer/1)
     |> run()
   end
 
-  defp validate_order(token) do
+  defp fetch_order(%__MODULE__{} = token) do
     case Orders.get(token.order_id) do
       nil -> {:error, :order_not_found}
-      order -> {:ok, Map.put(token, :order, order)}
+      order -> {:ok, %__MODULE__{token | order: order}}
     end
   end
 
-  defp calculate_total(token) do
-    {:ok, Map.put(token, :total, Order.total(token.order))}
+  defp calculate_total(%__MODULE__{} = token) do
+    {:ok, %__MODULE__{token | total: Order.total(token.order)}
   end
 
-  defp charge_customer(token) do
+  defp charge_customer(%__MODULE__{} = token) do
     case Billing.charge(token.order.customer_id, token.total) do
-      :ok -> {:ok, Map.put(token, :charged, true)}
+      :ok -> {:ok, %__MODULE__{token | charged: true}
       {:error, reason} -> {:error, reason}
     end
   end
