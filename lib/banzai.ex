@@ -83,6 +83,34 @@ defmodule Banzai do
         end
       end
 
+  ## Logging
+
+  By default `run/1` logs when the action starts, when it completes, when a step fails and
+  when the action fails. `log: false` turns these four lines off for one action:
+
+      defmodule SyncInventory do
+        use Banzai, log: false
+
+        embedded_schema do
+          field :sku, :string
+        end
+
+        def perform(params) do
+          %__MODULE__{}
+          |> new(params)
+          |> step(&fetch_stock/1)
+          |> run()
+        end
+      end
+
+  The return values are the same. A step that returns something other than `{:ok, token}` or
+  `{:error, reason}` has a bug, so "Banzai step returned invalid response" is always logged.
+
+  `run/1` finds the option through the struct of the token the pipeline starts with. An action
+  whose token is a plain map, or a struct of a module that does not `use Banzai`, always logs.
+
+  The value must be a literal `true` or `false`. Anything else does not compile.
+
   ## Usage Pattern
 
   The typical pattern when using Banzai is:
@@ -121,8 +149,10 @@ defmodule Banzai do
   """
   @callback perform(map()) :: {:ok, term()} | {:error, term()}
 
-  defmacro __using__(_opts) do
+  defmacro __using__(opts) do
     require Logger
+
+    log? = log_option!(opts)
 
     quote generated: true do
       alias Ecto.Changeset
@@ -137,7 +167,19 @@ defmodule Banzai do
           new: 2,
           new: 3
         ]
+
+      @doc false
+      def __banzai_log__?, do: unquote(log?)
     end
+  end
+
+  defp log_option!([]), do: true
+  defp log_option!(log: log?) when is_boolean(log?), do: log?
+
+  defp log_option!(opts) do
+    raise ArgumentError,
+          "use Banzai accepts one option, :log, with a literal true or false, got: " <>
+            Macro.to_string(opts)
   end
 
   @spec new(map() | struct(), map()) :: t()
@@ -164,19 +206,21 @@ defmodule Banzai do
     }
   end
 
-  defp run_step(action = %__MODULE__{error: error}, _, _) when error != nil, do: action
+  defp run_step(action = %__MODULE__{error: error}, _, _, _) when error != nil, do: action
 
-  defp run_step(%__MODULE__{} = action, func, step_index) do
+  defp run_step(%__MODULE__{} = action, func, step_index, log?) do
     case func.(action.token) do
       {:ok, updated_token} ->
         %__MODULE__{action | token: updated_token}
 
       {:error, reason} ->
-        Logger.error("Banzai step failed",
-          action_id: action.__META__.id,
-          step_index: step_index,
-          error: inspect(reason)
-        )
+        if log? do
+          Logger.error("Banzai step failed",
+            action_id: action.__META__.id,
+            step_index: step_index,
+            error: inspect(reason)
+          )
+        end
 
         %__MODULE__{
           action
@@ -211,46 +255,61 @@ defmodule Banzai do
   def run(%__MODULE__{} = action) do
     action_name = get_action_name(action.token)
     total_steps = length(action.funcs)
+    log? = logging_enabled?(action.token)
 
-    Logger.info("Starting Banzai action",
-      action_id: action.__META__.id,
-      action_name: action_name,
-      total_steps: total_steps
-    )
+    if log? do
+      Logger.info("Starting Banzai action",
+        action_id: action.__META__.id,
+        action_name: action_name,
+        total_steps: total_steps
+      )
+    end
 
-    final_action = execute(action)
+    final_action = execute(action, log?)
 
     case final_action do
       %__MODULE__{error: reason} when reason != nil ->
-        Logger.error("Banzai action failed",
-          action_id: action.__META__.id,
-          action_name: action_name,
-          failed_step: final_action.__META__.failed_step,
-          error: inspect(reason)
-        )
+        if log? do
+          Logger.error("Banzai action failed",
+            action_id: action.__META__.id,
+            action_name: action_name,
+            failed_step: final_action.__META__.failed_step,
+            error: inspect(reason)
+          )
+        end
 
         {:error, reason}
 
       %__MODULE__{token: token} ->
-        Logger.info("Banzai action completed successfully",
-          action_id: action.__META__.id,
-          action_name: action_name,
-          total_steps: total_steps
-        )
+        if log? do
+          Logger.info("Banzai action completed successfully",
+            action_id: action.__META__.id,
+            action_name: action_name,
+            total_steps: total_steps
+          )
+        end
 
         {:ok, token}
     end
   end
 
-  defp execute(%__MODULE__{funcs: funcs} = action) do
+  defp execute(%__MODULE__{funcs: funcs} = action, log?) do
     funcs = Enum.reverse(funcs)
 
     funcs
     |> Enum.with_index(1)
     |> Enum.reduce(action, fn {func, index}, acc ->
-      run_step(acc, func, index)
+      run_step(acc, func, index, log?)
     end)
   end
+
+  defp logging_enabled?(%module{}) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :__banzai_log__?, 0),
+      do: module.__banzai_log__?(),
+      else: true
+  end
+
+  defp logging_enabled?(_token), do: true
 
   defp get_action_name(token) when is_map(token) do
     case Map.get(token, :__struct__) do

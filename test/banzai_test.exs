@@ -343,4 +343,154 @@ defmodule BanzaiTest do
       assert {:ok, %{value: 60}} = MultiStepAction.perform(%{value: 20})
     end
   end
+
+  describe "use Banzai, log: false" do
+    defmodule LoggedAction do
+      use Banzai
+
+      embedded_schema do
+        field(:value, :integer)
+      end
+
+      @impl Banzai
+      def perform(%{steps: steps}) do
+        steps
+        |> Enum.reduce(new(%__MODULE__{}, %{}), &step(&2, &1))
+        |> run()
+      end
+    end
+
+    defmodule SilentAction do
+      use Banzai, log: false
+
+      embedded_schema do
+        field(:value, :integer)
+      end
+
+      @impl Banzai
+      def perform(%{steps: steps}) do
+        steps
+        |> Enum.reduce(new(%__MODULE__{}, %{}), &step(&2, &1))
+        |> run()
+      end
+    end
+
+    @log_opts [
+      format: "[$level] $message $metadata\n",
+      metadata: [:action_id, :action_name, :step_index, :total_steps, :failed_step, :error]
+    ]
+
+    defp succeed(token), do: {:ok, %{token | value: 1}}
+    defp fail(_token), do: {:error, :boom}
+
+    test "an action without the option logs its start, its outcome and the failed step" do
+      {result, log} =
+        with_log(@log_opts, fn -> LoggedAction.perform(%{steps: [&succeed/1]}) end)
+
+      assert result == {:ok, %LoggedAction{value: 1}}
+
+      assert [started, completed] = String.split(log, "\n", trim: true)
+
+      assert started =~
+               ~r/^\[info\] Starting Banzai action action_id=\S+ action_name=LoggedAction total_steps=1/
+
+      assert completed =~
+               ~r/^\[info\] Banzai action completed successfully action_id=\S+ action_name=LoggedAction total_steps=1/
+
+      {result, log} =
+        with_log(@log_opts, fn -> LoggedAction.perform(%{steps: [&succeed/1, &fail/1]}) end)
+
+      assert result == {:error, :boom}
+
+      assert [_started, step_failed, action_failed] = String.split(log, "\n", trim: true)
+
+      assert step_failed =~
+               ~r/^\[error\] Banzai step failed action_id=\S+ step_index=2 error=:boom/
+
+      assert action_failed =~
+               ~r/^\[error\] Banzai action failed action_id=\S+ action_name=LoggedAction failed_step=2 error=:boom/
+    end
+
+    test "an action with log: false returns the same results and logs nothing" do
+      assert with_log(fn -> SilentAction.perform(%{steps: [&succeed/1]}) end) ==
+               {{:ok, %SilentAction{value: 1}}, ""}
+
+      assert with_log(fn -> SilentAction.perform(%{steps: [&succeed/1, &fail/1]}) end) ==
+               {{:error, :boom}, ""}
+    end
+
+    test "an invalid response is logged also with log: false" do
+      {result, log} = with_log(fn -> SilentAction.perform(%{steps: [fn _token -> :oops end]}) end)
+
+      assert {:error, "Banzai step returned invalid response" <> _} = result
+      assert log =~ "[error] Banzai step returned invalid response"
+      refute log =~ "Starting Banzai action"
+      refute log =~ "Banzai action failed"
+    end
+
+    test "the token the pipeline starts with decides for the whole run" do
+      to_logged = fn _token -> {:ok, %LoggedAction{}} end
+      to_silent = fn _token -> {:ok, %SilentAction{}} end
+
+      assert with_log(fn -> SilentAction.perform(%{steps: [to_logged, &fail/1]}) end) ==
+               {{:error, :boom}, ""}
+
+      log = capture_log(fn -> LoggedAction.perform(%{steps: [to_silent, &fail/1]}) end)
+
+      assert log =~ "Banzai step failed"
+      assert log =~ "Banzai action failed"
+    end
+
+    test "a plain map and a struct of a module that does not use Banzai log" do
+      for token <- [%{}, %BanzaiTest.TestToken{}] do
+        log = capture_log(fn -> token |> Banzai.new() |> Banzai.run() end)
+
+        assert log =~ "Starting Banzai action"
+        assert log =~ "Banzai action completed successfully"
+      end
+    end
+
+    @tag :tmp_dir
+    test "the option of a module that is not loaded yet is found", %{tmp_dir: tmp_dir} do
+      [{module, binary}] =
+        Code.compile_string("""
+        defmodule BanzaiTest.UnloadedAction do
+          use Banzai, log: false
+          embedded_schema do: field(:value, :integer)
+          def perform(_params), do: {:ok, nil}
+        end
+        """)
+
+      tmp_dir |> Path.join("#{module}.beam") |> File.write!(binary)
+      Code.prepend_path(tmp_dir)
+      on_exit(fn -> Code.delete_path(tmp_dir) end)
+
+      token = struct!(module)
+      :code.delete(module)
+      :code.purge(module)
+
+      refute :erlang.module_loaded(module)
+      assert capture_log(fn -> token |> Banzai.new() |> Banzai.run() end) == ""
+    end
+
+    test "an unknown option or a value that is not a literal boolean does not compile" do
+      for opts <- [
+            "log: nil",
+            "log: :info",
+            "log: @log",
+            "logs: false",
+            "log: false, level: :info",
+            "@opts"
+          ] do
+        code = "defmodule BanzaiTest.InvalidOption do use Banzai, #{opts} end"
+
+        error = assert_raise ArgumentError, fn -> Code.compile_string(code) end
+
+        assert error.message =~
+                 "use Banzai accepts one option, :log, with a literal true or false"
+
+        assert error.message =~ opts
+      end
+    end
+  end
 end
