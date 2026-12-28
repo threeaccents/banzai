@@ -420,10 +420,14 @@ defmodule BanzaiTest do
     end
 
     test "an invalid response is logged also with log: false" do
-      {result, log} = with_log(fn -> SilentAction.perform(%{steps: [fn _token -> :oops end]}) end)
+      {result, log} =
+        with_log(@log_opts, fn -> SilentAction.perform(%{steps: [fn _token -> :oops end]}) end)
 
       assert {:error, "Banzai step returned invalid response" <> _} = result
-      assert log =~ "[error] Banzai step returned invalid response"
+
+      assert log =~
+               ~r/^\[error\] Banzai step returned invalid response action_id=\S+ action_name=SilentAction step_index=1/
+
       refute log =~ "Starting Banzai action"
       refute log =~ "Banzai action failed"
     end
