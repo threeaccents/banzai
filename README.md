@@ -17,7 +17,7 @@ Add `banzai` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:banzai, "~> 0.1.0"}
+    {:banzai, "~> 0.2.0"}
   ]
 end
 ```
@@ -103,6 +103,23 @@ When a step returns `{:error, reason}`:
 - Execution stops immediately — subsequent steps are skipped
 - The error is logged with context (action ID, step index)
 - `{:error, reason}` is returned to the caller
+
+## Logging
+
+By default Banzai logs when an action starts, when it completes, when a step fails and when the action fails. Turn these four lines off for one action with `log: false`:
+
+```elixir
+defmodule SyncInventory do
+  use Banzai, log: false
+
+  # ...
+end
+```
+
+- Return values are the same with and without logs
+- A step that returns something other than `{:ok, token}` or `{:error, reason}` has a bug, so that is always logged
+- The option is found through the token's struct, so start the pipeline with `%__MODULE__{}` — a plain map token always logs
+- The value must be a literal `true` or `false`; anything else does not compile
 
 ## License
 
