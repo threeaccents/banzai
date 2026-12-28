@@ -237,6 +237,7 @@ defmodule Banzai do
 
         Logger.error("Banzai step returned invalid response",
           action_id: action.__META__.id,
+          action_name: get_action_name(action.token),
           step_index: step_index,
           response: inspect(invalid_response)
         )
